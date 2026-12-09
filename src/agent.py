@@ -17,11 +17,11 @@ class QNetworkAgent:
         self,
         hidden_layers: int = 2,
         hidden_dim: int = 128,
-        lr: float = 1e-4,
-        gamma: float = 0.95,
+        lr: float = 3e-4,
+        gamma: float = 0.96,
         eps_start: float = 1.0,
         eps_end: float = 0.05,
-        eps_decay: float = 0.9985,
+        eps_decay: float = 0.99975,
         device: str | None = None,
     ):
         self.device = torch.device(
@@ -37,6 +37,11 @@ class QNetworkAgent:
         ).to(self.device)
         self.optimizer = optim.Adam(self.q_net.parameters(), lr=lr)
         self.loss_fn = nn.SmoothL1Loss()
+
+    def configure_schedule(self, total_episodes: int):
+        """Menyesuaikan laju decay epsilon agar mencapai eps_end di ~85% masa training."""
+        target_steps = max(1, int(total_episodes * 0.85))
+        self.eps_decay = (self.eps_end / self.eps) ** (1.0 / target_steps)
 
     def select_action(
         self, obs: np.ndarray, action_mask: np.ndarray, eval_mode: bool = False
@@ -78,7 +83,10 @@ class QNetworkAgent:
                 next_q = self.q_net(next_obs_t)
                 next_q = next_q.masked_fill(~next_mask_t, -1e9)
                 max_next_q = next_q.max(dim=1).values.squeeze(0)
-                q_target = torch.tensor(reward, dtype=torch.float32, device=self.device) + self.gamma * max_next_q
+                q_target = (
+                    torch.tensor(reward, dtype=torch.float32, device=self.device)
+                    + self.gamma * max_next_q
+                )
 
         loss = self.loss_fn(q_pred, q_target)
 
@@ -89,6 +97,28 @@ class QNetworkAgent:
 
         return float(loss.item())
 
+    def update_with_symmetry(
+        self,
+        obs: np.ndarray,
+        action: int,
+        reward: float,
+        next_obs: np.ndarray,
+        next_mask: np.ndarray,
+        done: bool,
+    ) -> float:
+        """Memperbarui bobot dari state asli sekaligus cermin horizontal (kolom 0..6 <-> 6..0)."""
+        loss_orig = self.update_online(obs, action, reward, next_obs, next_mask, done)
+
+        flipped_obs = np.ascontiguousarray(obs[:, :, ::-1])
+        flipped_next_obs = np.ascontiguousarray(next_obs[:, :, ::-1])
+        flipped_next_mask = np.ascontiguousarray(next_mask[::-1])
+        flipped_action = 6 - action
+
+        loss_flip = self.update_online(
+            flipped_obs, flipped_action, reward, flipped_next_obs, flipped_next_mask, done
+        )
+        return 0.5 * (loss_orig + loss_flip)
+
     def decay_epsilon(self):
         self.eps = max(self.eps_end, self.eps * self.eps_decay)
 
@@ -97,4 +127,3 @@ class QNetworkAgent:
 
     def load(self, path: str):
         self.q_net.load_state_dict(torch.load(path, map_location=self.device))
-        
