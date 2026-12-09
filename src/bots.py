@@ -1,48 +1,69 @@
+import random
 import numpy as np
 
 
-def obs_to_channels(obs_board: np.ndarray) -> np.ndarray:
-    """Mengubah observasi PettingZoo (6, 7, 2) menjadi tensor PyTorch (2, 6, 7)."""
-    return np.transpose(obs_board.astype(np.float32), (2, 0, 1))
+def random_bot_action(action_mask: np.ndarray) -> int:
+    legal_actions = np.flatnonzero(action_mask == 1)
+    if len(legal_actions) == 0:
+        return 0
+    return int(random.choice(legal_actions))
 
 
-def random_legal_action(action_mask: np.ndarray) -> int:
-    legal_cols = np.flatnonzero(action_mask == 1)
-    return int(np.random.choice(legal_cols))
+def _check_win(board: np.ndarray, channel: int) -> bool:
+    grid = board[:, :, channel]
+    rows, cols = grid.shape
 
-
-def heuristic_action(obs_board: np.ndarray, action_mask: np.ndarray) -> int:
-    """Bot heuristik: 1) Menang langsung, 2) Blokir lawan, 3) Prioritas kolom tengah."""
-    own = obs_board[:, :, 0]
-    opp = obs_board[:, :, 1]
-    legal_cols = np.flatnonzero(action_mask == 1)
-
-    def check_win_if_drop(grid: np.ndarray, col: int) -> bool:
-        empty_rows = np.where((own[:, col] == 0) & (opp[:, col] == 0))[0]
-        if len(empty_rows) == 0:
-            return False
-        r = empty_rows[-1]
-        temp = grid.copy()
-        temp[r, col] = 1
-        for dr, dc in [(0, 1), (1, 0), (1, 1), (1, -1)]:
-            count = 1
-            for step in (1, -1):
-                nr, nc = r + dr * step, col + dc * step
-                while 0 <= nr < 6 and 0 <= nc < 7 and temp[nr, nc] == 1:
-                    count += 1
-                    nr += dr * step
-                    nc += dc * step
-            if count >= 4:
+    # Horizontal
+    for r in range(rows):
+        for c in range(cols - 3):
+            if np.all(grid[r, c : c + 4] == 1):
                 return True
-        return False
+    # Vertikal
+    for r in range(rows - 3):
+        for c in range(cols):
+            if np.all(grid[r : r + 4, c] == 1):
+                return True
+    # Diagonal turun
+    for r in range(rows - 3):
+        for c in range(cols - 3):
+            if all(grid[r + i, c + i] == 1 for i in range(4)):
+                return True
+    # Diagonal naik
+    for r in range(3, rows):
+        for c in range(cols - 3):
+            if all(grid[r - i, c + i] == 1 for i in range(4)):
+                return True
+    return False
 
-    for col in legal_cols:
-        if check_win_if_drop(own, int(col)):
+
+def _drop_piece(board: np.ndarray, col: int, channel: int) -> np.ndarray | None:
+    new_board = board.copy()
+    for r in range(5, -1, -1):
+        if new_board[r, col, 0] == 0 and new_board[r, col, 1] == 0:
+            new_board[r, col, channel] = 1
+            return new_board
+    return None
+
+
+def heuristic_bot_action(raw_obs: np.ndarray, action_mask: np.ndarray) -> int:
+    legal_actions = list(np.flatnonzero(action_mask == 1))
+    if not legal_actions:
+        return 0
+
+    # 1. Ambil langkah yang langsung menang (channel 0 = pemain aktif)
+    for col in legal_actions:
+        sim = _drop_piece(raw_obs, col, channel=0)
+        if sim is not None and _check_win(sim, channel=0):
             return int(col)
 
-    for col in legal_cols:
-        if check_win_if_drop(opp, int(col)):
+    # 2. Blokir langkah lawan yang akan menang di giliran berikutnya (channel 1 = lawan)
+    for col in legal_actions:
+        sim = _drop_piece(raw_obs, col, channel=1)
+        if sim is not None and _check_win(sim, channel=1):
             return int(col)
 
-    center_order = sorted(legal_cols, key=lambda c: abs(int(c) - 3))
-    return int(center_order[0])
+    # 3. Prioritaskan kolom tengah (kolom 3) jika tersedia, selain itu acak
+    if 3 in legal_actions and random.random() < 0.7:
+        return 3
+
+    return int(random.choice(legal_actions))
